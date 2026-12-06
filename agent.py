@@ -5,6 +5,8 @@ import sys
 import time
 from dotenv import load_dotenv
 from google import genai
+import math
+from collections import Counter
 
 load_dotenv()
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
@@ -172,9 +174,11 @@ def fix_loop(issue, repo_path, python_exe=None, test_args=None, max_tries=3):
     files = find_relevant_files(issue, repo_path)
     if not files:
         return {"patch": "", "solved": False, "attempts": 0, "files": [], "error": "no files found"}
+    print("Files chosen:", [os.path.relpath(p, repo_path) for p in files])
 
     originals = {p: read_file(p) for p in files}
     allowed = {os.path.abspath(p) for p in files}
+    repo_abs = os.path.abspath(repo_path)
     plan = generate_plan(issue, originals) if USE_PLAN else None
 
     def restore():
@@ -188,6 +192,18 @@ def fix_loop(issue, repo_path, python_exe=None, test_args=None, max_tries=3):
         restore()          # always start from the ORIGINAL code
         patch = generate_patch(issue, originals, plan=plan,
                                previous_patch=patch if error else None, previous_error=error)
+
+        # if the AI asks for a real code file inside the repo that we did not show it,
+        # allow it, and show it that file's real content on the next attempt
+        for rel, _old, _new in EDIT_RE.findall(patch.replace("\r\n", "\n")):
+            rel = rel.strip().strip("`")
+            full = os.path.abspath(rel)
+            if (full not in allowed and _inside(repo_abs, full) and os.path.isfile(full)
+                    and full.endswith(".py") and not os.path.basename(full).startswith("test_")):
+                originals[rel] = read_file(rel)
+                allowed.add(full)
+                print("Added a file the AI asked for:", rel)
+
         ok, msg = apply_patch(repo_path, patch, allowed)
         if not ok:
             error = "The patch could not be applied: " + msg
@@ -196,9 +212,9 @@ def fix_loop(issue, repo_path, python_exe=None, test_args=None, max_tries=3):
         passed, output = run_tests(repo_path, python_exe, test_args)
         if passed:
             print("TESTS PASSED")
-            return {"patch": patch, "solved": True, "attempts": attempt, "files": files, "error": ""}
+            return {"patch": patch, "solved": True, "attempts": attempt, "files": list(originals), "error": ""}
         error = output
         print("Tests failed.")
 
     restore()              # leave the repo clean if we failed
-    return {"patch": patch, "solved": False, "attempts": max_tries, "files": files, "error": error[-300:]}
+    return {"patch": patch, "solved": False, "attempts": max_tries, "files": list(originals), "error": error[-300:]}

@@ -4,3 +4,4 @@ workspace/
 __pycache__/
 results.csv
 patches/
+swe_lite.json
