@@ -1,15 +1,21 @@
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from data import load_tasks
 from agent import fix_loop
 
+MODE = "docker"                  # "docker" or "venv" (venv = fallback with an older Python)
+DOCKER_IMAGE = "python:3.9"
+TASK_PYTHON = ["py", "-3.10"]    # only used when MODE = "venv"
+
 # old projects need old versions of their helper libraries
 EXTRA_PINS = {
-    "pallets/flask": ["werkzeug<2.1", "jinja2<3.1", "itsdangerous<2.1", "click<8.1"],
+    "pallets/flask": ["pytest<7.2", "werkzeug<2.1", "jinja2<3.1", "itsdangerous<2.1", "click<8.1"],
 }
+
 
 def run(args, cwd=None, timeout=1800):
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
@@ -17,11 +23,6 @@ def run(args, cwd=None, timeout=1800):
 
 def as_list(value):
     return json.loads(value) if isinstance(value, str) else list(value)
-
-
-def venv_python(path):
-    sub, exe = ("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")
-    return os.path.abspath(os.path.join(path, ".venv", sub, exe))
 
 
 def build_test_args(task):
@@ -35,8 +36,8 @@ def build_test_args(task):
     return files + ["-k", " or ".join(ids)]
 
 
-def setup_task(task):
-    """Download the project at the buggy version and prepare it."""
+def prepare_repo(task):
+    """Download the project at the buggy version and add the tests that check the fix."""
     path = os.path.join("workspace", task["instance_id"])
     os.makedirs("workspace", exist_ok=True)
 
@@ -50,33 +51,83 @@ def setup_task(task):
     run(["git", "checkout", "-f", task["base_commit"]], cwd=path)
     run(["git", "reset", "--hard"], cwd=path)
 
-    # add the tests that check whether the bug is fixed
     patch_file = os.path.abspath(os.path.join("workspace", task["instance_id"] + ".test.patch"))
     with open(patch_file, "w", encoding="utf-8", newline="\n") as f:
         f.write(task["test_patch"])
     run(["git", "apply", patch_file], cwd=path)
+    return path
 
+
+# ---------------- DOCKER MODE ----------------
+def docker_volume(task):
+    return "env-" + task["instance_id"]
+
+
+def docker_prefix(path, task):
+    return ["docker", "run", "--rm",
+            "-v", f"{os.path.abspath(path)}:/repo",
+            "-v", f"{docker_volume(task)}:/env",
+            "-w", "/repo", DOCKER_IMAGE]
+
+
+def setup_docker(path, task):
+    if run(["docker", "info"], timeout=60).returncode:
+        raise RuntimeError("Docker is not running. Open Docker Desktop and wait until the engine has started.")
+    pins = " ".join(shlex.quote(p) for p in EXTRA_PINS.get(task["repo"], []))
+    script = ("test -f /env/.ready || (python -m venv /env && "
+              f"/env/bin/pip install -q pytest -e . {pins} && touch /env/.ready)")
+    print("Preparing the Docker environment (first time is slow)...")
+    r = run(docker_prefix(path, task) + ["sh", "-c", script])
+    if r.returncode:
+        raise RuntimeError("docker install failed: " + (r.stdout + r.stderr)[-400:])
+
+
+def make_docker_runner(task):
+    def runner(path, test_args):
+        cmd = docker_prefix(path, task) + ["/env/bin/python", "-m", "pytest", "-x", "-q", "--tb=short"] \
+              + (test_args or [])
+        try:
+            r = run(cmd, timeout=600)
+        except subprocess.TimeoutExpired:
+            return False, "Tests timed out after 600 seconds."
+        return r.returncode == 0, (r.stdout + r.stderr)[-4000:]
+    return runner
+
+
+# ---------------- VENV MODE (fallback) ----------------
+def venv_python(path):
+    sub, exe = ("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")
+    return os.path.abspath(os.path.join(path, ".venv", sub, exe))
+
+
+def setup_venv(path, task):
     py = venv_python(path)
     if not os.path.exists(py):
-        print("Creating a private Python environment and installing the project...")
-        run([sys.executable, "-m", "venv", os.path.join(path, ".venv")])
+        print("Creating a private Python environment...")
+        r = run(TASK_PYTHON + ["-m", "venv", os.path.join(path, ".venv")])
+        if r.returncode:
+            raise RuntimeError("could not create the environment (is Python 3.10 installed?): " + r.stderr[-300:])
         run([py, "-m", "pip", "install", "-q", "pytest"], cwd=path)
         r = run([py, "-m", "pip", "install", "-q", "-e", "."], cwd=path)
         if r.returncode:
             raise RuntimeError("install failed: " + r.stderr[-300:])
     pins = EXTRA_PINS.get(task["repo"])
     if pins:
-        print("Installing compatible versions of helper libraries...")
-        r = run([py, "-m", "pip", "install", "-q"] + pins, cwd=path)
-        if r.returncode:
-            raise RuntimeError("pinning failed: " + r.stderr[-300:])
-    return path, py
+        run([py, "-m", "pip", "install", "-q"] + pins, cwd=path)
+    return py
 
 
+# ---------------- run one task ----------------
 def run_one(task):
-    path, py = setup_task(task)
-    print("Running the agent...")
-    result = fix_loop(task["problem_statement"], path, python_exe=py, test_args=build_test_args(task))
+    path = prepare_repo(task)
+    if MODE == "docker":
+        setup_docker(path, task)
+        result = fix_loop(task["problem_statement"], path,
+                          test_args=build_test_args(task), runner=make_docker_runner(task))
+    else:
+        py = setup_venv(path, task)
+        result = fix_loop(task["problem_statement"], path,
+                          python_exe=py, test_args=build_test_args(task))
     result["repo_path"] = path
     return result
 
