@@ -11,13 +11,13 @@ from google import genai
 load_dotenv()
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
-MODEL = "gemini-3.5-flash-lite"   # change this if AI Studio shows a newer free model
+MODEL = os.environ.get("MODEL", "gemini-3.5-flash-lite")   # can be switched from the terminal
 MAX_FILE_CHARS = 60000            # don't send gigantic files
 USE_PLAN = True                   # the AI writes a short plan before the fix
 SKIP_DIRS = {".git", "__pycache__", "venv", ".venv", "node_modules",
              "tests", "test", "docs", "build", "dist"}
 
-stats = {"llm_calls": 0}          # counts AI calls (needed for the report later)
+stats = {"llm_calls": 0}          # counts AI calls (needed for the report)
 
 FORMAT_INSTRUCTIONS = """
 Reply ONLY with one or more edit blocks in exactly this format:
@@ -50,16 +50,31 @@ EDIT_RE = re.compile(
 )
 
 
-# ---------- helper: talk to the AI ----------
-def ask_llm(prompt, retries=4):
+# ---------- helper: talk to the AI (spaced out, stops cleanly on a daily limit) ----------
+class QuotaExhausted(Exception):
+    pass
+
+
+MIN_GAP = float(os.environ.get("MIN_GAP", "15"))   # seconds between AI calls
+_last_call = [0.0]
+
+
+def ask_llm(prompt, retries=6):
     for i in range(retries):
+        gap = MIN_GAP - (time.time() - _last_call[0])
+        if gap > 0:
+            time.sleep(gap)
         try:
             stats["llm_calls"] += 1
+            _last_call[0] = time.time()
             reply = client.models.generate_content(model=MODEL, contents=prompt)
             return reply.text or ""
         except Exception as e:
-            wait = 20 * (i + 1)
-            print(f"AI error ({str(e)[:80]}...). Waiting {wait}s then retrying")
+            msg = str(e)
+            if "PerDay" in msg or "per day" in msg.lower():
+                raise QuotaExhausted(msg[:200])
+            wait = 30 * (i + 1)
+            print(f"AI error ({msg[:80]}...). Waiting {wait}s then retrying")
             time.sleep(wait)
     raise RuntimeError("AI failed after several retries")
 
@@ -127,7 +142,7 @@ def find_relevant_files(issue, repo_path, top_k=5):
     return [path for score, path in scored[:top_k]]
 
 
-# ---------- optional planning step (we use it later) ----------
+# ---------- planning step ----------
 def generate_plan(issue, file_contents):
     code = "".join(f"### FILE: {p}\n{c[:MAX_FILE_CHARS]}\n\n" for p, c in file_contents.items())
     prompt = f"""A user reported this bug:
@@ -146,6 +161,7 @@ def key_errors(output):
     """Pick out the most informative lines of a pytest failure (the ones starting with 'E ')."""
     lines = [l.strip() for l in output.split("\n") if l.startswith("E ")]
     return "\n".join(lines[:8])
+
 
 def generate_patch(issue, file_contents, plan=None, previous_patch=None, previous_error=None):
     code = ""
@@ -174,6 +190,7 @@ CODE:
                    "in the failure output instead of names you invented.\n")
     prompt += CODING_RULES + FORMAT_INSTRUCTIONS
     return ask_llm(prompt)
+
 
 # ---------- STEP 3: apply the fix safely ----------
 def _inside(repo_abs, full):
@@ -251,7 +268,7 @@ def apply_patch(repo_path, patch, allowed=None):
     return True, ""
 
 
-# ---------- STEP 4: run the tests ----------
+# ---------- STEP 4: run the tests (used by the toy demo; tasks use a Docker runner) ----------
 def run_tests(repo_path, python_exe=None, test_args=None):
     cmd = [python_exe or sys.executable, "-m", "pytest", "-x", "-q", "--tb=short"] + (test_args or [])
     try:

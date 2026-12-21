@@ -3,14 +3,17 @@ import os
 import re
 import time
 import agent
-from agent import fix_loop
+from agent import fix_loop, QuotaExhausted
 from data import load_tasks
 from run_task import prepare_repo, setup_docker, make_checked_runner, build_test_args
 
-CHOSEN = [147, 148, 149]     # task numbers from tasks.txt (add more later)
-PAUSE_BETWEEN_TASKS = 5      # seconds, to be gentle with the free AI limits
+DEFAULT_TASKS = [147, 148, 149, 223, 230, 233, 244, 257, 267]
+CHOSEN = ([int(x) for x in os.environ["TASKS"].split(",")]
+          if os.environ.get("TASKS") else DEFAULT_TASKS)
+PAUSE_BETWEEN_TASKS = 20     # seconds
 
-RESULTS = "results.csv"
+RESULTS = os.environ.get("RESULTS_FILE", "results.csv")
+PATCH_DIR = os.path.join("patches", re.sub(r"[^A-Za-z0-9_.-]", "_", agent.MODEL))
 COLUMNS = ["task", "status", "attempts", "seconds", "llm_calls", "right_file_found", "note"]
 
 
@@ -41,8 +44,9 @@ def evaluate_task(task):
 
 
 def main():
+    print("Model:", agent.MODEL, "| results file:", RESULTS, "| tasks:", CHOSEN)
     tasks = load_tasks()
-    os.makedirs("patches", exist_ok=True)
+    os.makedirs(PATCH_DIR, exist_ok=True)
 
     finished = set()           # tasks that were really attempted; invalid ones may be retried
     if os.path.exists(RESULTS):
@@ -67,10 +71,14 @@ def main():
             start, calls_before = time.time(), agent.stats["llm_calls"]
             try:
                 status, attempts, right_file, note, patch = evaluate_task(task)
+            except QuotaExhausted:
+                print("\nDAILY AI QUOTA USED UP. Stopping. Run the same command again later; "
+                      "finished tasks are skipped.")
+                break
             except Exception as e:
                 status, attempts, right_file, note, patch = "SETUP_ERROR", 0, "", clean(e), ""
 
-            with open(os.path.join("patches", tid + ".txt"), "w", encoding="utf-8") as pf:
+            with open(os.path.join(PATCH_DIR, tid + ".txt"), "w", encoding="utf-8") as pf:
                 pf.write(patch)
 
             row = [tid, status, attempts, round(time.time() - start),

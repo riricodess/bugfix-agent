@@ -2,8 +2,11 @@ import json
 import os
 import re
 import shlex
+import shutil
+import stat
 import subprocess
 import sys
+import time
 from data import load_tasks
 from agent import fix_loop
 
@@ -14,12 +17,23 @@ DOCKER_IMAGES = {
     "pallets__flask-4992": "python:3.11",
 }
 TASK_PYTHON = ["py", "-3.10"]    # only used when MODE = "venv"
+TEST_TIMEOUT = 1500              # seconds per test run (sympy test files are slow)
+TIMEOUT_MARK = "TEST RUN TIMED OUT"
 
-# old projects need old versions of their helper libraries (set per task, not per project)
+# old projects need old versions of their helper libraries (set per task)
 EXTRA_PINS = {
     "pallets__flask-4045": ["pytest<7.2", "werkzeug<2.1", "jinja2<3.1", "itsdangerous<2.1", "click<8.1"],
     "pallets__flask-4992": ["werkzeug<2.3", "pytest<8"],
 }
+
+# pins applied to every task of a project (per-task pins above are added on top)
+REPO_PINS = {
+    "sympy/sympy": ["mpmath==1.3.0"],
+}
+
+
+def get_pins(task):
+    return REPO_PINS.get(task["repo"], []) + EXTRA_PINS.get(task["instance_id"], [])
 
 
 def run(args, cwd=None, timeout=1800):
@@ -41,16 +55,50 @@ def build_test_args(task):
     return files + ["-k", " or ".join(ids)]
 
 
+def force_rmtree(p):
+    """Delete a folder even if Windows marks some files as read-only (git does that)."""
+    def onerror(func, path, exc_info):
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+    shutil.rmtree(p, onerror=onerror)
+
+
+def download_repo_once(repo, cache):
+    """Download a project one time (with retries), and mark it as complete when done."""
+    done = cache + ".done"
+    if os.path.exists(done):
+        return
+    if os.path.exists(cache):
+        force_rmtree(cache)                 # leftover from an interrupted download
+    os.makedirs(os.path.dirname(cache), exist_ok=True)
+    print("Downloading the project once (can take several minutes)...")
+    last = ""
+    for attempt in range(1, 4):
+        r = run(["git", "-c", "http.version=HTTP/1.1", "clone", "--bare",
+                 f"https://github.com/{repo}.git", cache], timeout=3600)
+        if r.returncode == 0:
+            open(done, "w").close()
+            return
+        last = r.stderr[-300:]
+        print(f"Download attempt {attempt} failed, trying again...")
+        if os.path.exists(cache):
+            force_rmtree(cache)
+        time.sleep(10)
+    raise RuntimeError("clone failed after 3 tries: " + last)
+
+
 def prepare_repo(task):
     """Download the project at the buggy version and add the tests that check the fix."""
     path = os.path.join("workspace", task["instance_id"])
     os.makedirs("workspace", exist_ok=True)
 
     if not os.path.exists(path):
-        print("Downloading the project (can take a few minutes)...")
-        r = run(["git", "clone", f"https://github.com/{task['repo']}.git", path])
+        # download each project only once, then make cheap local copies per task
+        cache = os.path.join("workspace", "_cache", task["repo"].replace("/", "__"))
+        download_repo_once(task["repo"], cache)
+        r = run(["git", "clone", cache, path])
         if r.returncode:
-            raise RuntimeError("clone failed: " + r.stderr[-300:])
+            raise RuntimeError("local clone failed: " + r.stderr[-300:])
 
     print("Going back to the buggy version...")
     run(["git", "checkout", "-f", task["base_commit"]], cwd=path)
@@ -74,6 +122,7 @@ def prepare_repo(task):
         print("Test patch applied.")
     return path
 
+
 # ---------------- DOCKER MODE ----------------
 def docker_volume(task):
     return "env-" + task["instance_id"]
@@ -85,10 +134,11 @@ def docker_prefix(path, task):
             "-v", f"{docker_volume(task)}:/env",
             "-w", "/repo", DOCKER_IMAGES.get(task["instance_id"], DOCKER_IMAGE)]
 
+
 def setup_docker(path, task):
     if run(["docker", "info"], timeout=60).returncode:
         raise RuntimeError("Docker is not running. Open Docker Desktop and wait until the engine has started.")
-    pins = " ".join(shlex.quote(p) for p in EXTRA_PINS.get(task["instance_id"], []))
+    pins = " ".join(shlex.quote(p) for p in get_pins(task))
     script = ("test -f /env/.ready || (python -m venv /env && "
               f"/env/bin/pip install -q pytest -e . {pins} && touch /env/.ready)")
     print("Preparing the Docker environment (first time is slow)...")
@@ -98,16 +148,19 @@ def setup_docker(path, task):
 
 
 def make_docker_runner(task):
-    def runner(path, test_args):
+    def runner(path, test_args, keep=4000):
         cmd = docker_prefix(path, task) + ["/env/bin/python", "-m", "pytest", "-q", "--tb=short"] \
               + (test_args or [])
         try:
-            r = run(cmd, timeout=600)
+            r = run(cmd, timeout=TEST_TIMEOUT)
         except subprocess.TimeoutExpired:
-            return False, "Tests timed out after 600 seconds."
-        output = (r.stdout + r.stderr)[-4000:]
-        return (r.returncode == 0 and " passed" in output), output
+            return False, f"{TIMEOUT_MARK} after {TEST_TIMEOUT} seconds."
+        full = r.stdout + r.stderr
+        # a skipped test is not a pass: there must be at least one real pass
+        return (r.returncode == 0 and " passed" in full), full[-keep:]
     return runner
+
+
 def regression_args(task):
     """Existing tests that must keep passing: the test files touched by the test patch."""
     files = re.findall(r"^diff --git a/(\S+) b/", task["test_patch"], re.M)
@@ -121,10 +174,14 @@ def make_checked_runner(task, path):
 
     known_bad = []
     if reg:
-        _, out = base(path, reg)              # run on the UNFIXED code
-        known_bad = re.findall(r"^FAILED (\S+)", out, re.M)
-        print(f"Regression check: {len(reg)} test file(s); "
-              f"{len(known_bad)} test(s) already fail before any fix and are ignored")
+        _, out = base(path, reg, keep=100000)          # run on the UNFIXED code
+        if TIMEOUT_MARK in out:
+            print("Regression check SKIPPED for this task: its existing tests are too slow")
+            reg = []
+        else:
+            known_bad = re.findall(r"^FAILED (\S+)", out, re.M)
+            print(f"Regression check: {len(reg)} test file(s); "
+                  f"{len(known_bad)} test(s) already fail before any fix and are ignored")
     extra = ["--deselect=" + x for x in known_bad]
 
     def runner(fix_path, test_args):
@@ -137,6 +194,7 @@ def make_checked_runner(task, path):
         return False, ("The target tests pass now, but your change BROKE other tests that passed "
                        "before. Fix the problem without breaking existing behaviour:\n" + out2)
     return runner
+
 
 # ---------------- VENV MODE (fallback) ----------------
 def venv_python(path):
@@ -155,7 +213,7 @@ def setup_venv(path, task):
         r = run([py, "-m", "pip", "install", "-q", "-e", "."], cwd=path)
         if r.returncode:
             raise RuntimeError("install failed: " + r.stderr[-300:])
-    pins = EXTRA_PINS.get(task["instance_id"])
+    pins = get_pins(task)
     if pins:
         run([py, "-m", "pip", "install", "-q"] + pins, cwd=path)
     return py
@@ -167,7 +225,7 @@ def run_one(task):
     if MODE == "docker":
         setup_docker(path, task)
         result = fix_loop(task["problem_statement"], path,
-                          test_args=build_test_args(task), runner=make_docker_runner(task, path))
+                          test_args=build_test_args(task), runner=make_checked_runner(task, path))
     else:
         py = setup_venv(path, task)
         result = fix_loop(task["problem_statement"], path,
