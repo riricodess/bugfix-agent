@@ -9,11 +9,16 @@ from agent import fix_loop
 
 MODE = "docker"                  # "docker" or "venv" (venv = fallback with an older Python)
 DOCKER_IMAGE = "python:3.9"
+# tasks that need a newer Python than the default image
+DOCKER_IMAGES = {
+    "pallets__flask-4992": "python:3.11",
+}
 TASK_PYTHON = ["py", "-3.10"]    # only used when MODE = "venv"
 
-# old projects need old versions of their helper libraries
+# old projects need old versions of their helper libraries (set per task, not per project)
 EXTRA_PINS = {
-    "pallets/flask": ["pytest<7.2", "werkzeug<2.1", "jinja2<3.1", "itsdangerous<2.1", "click<8.1"],
+    "pallets__flask-4045": ["pytest<7.2", "werkzeug<2.1", "jinja2<3.1", "itsdangerous<2.1", "click<8.1"],
+    "pallets__flask-4992": ["werkzeug<2.3", "pytest<8"],
 }
 
 
@@ -51,12 +56,23 @@ def prepare_repo(task):
     run(["git", "checkout", "-f", task["base_commit"]], cwd=path)
     run(["git", "reset", "--hard"], cwd=path)
 
+    # files that the test patch creates may be left over from an earlier run: remove them first
+    for m in re.finditer(r"^diff --git a/(\S+) b/\S+\nnew file mode", task["test_patch"], re.M):
+        leftover = os.path.join(path, m.group(1))
+        if os.path.exists(leftover):
+            os.remove(leftover)
+
     patch_file = os.path.abspath(os.path.join("workspace", task["instance_id"] + ".test.patch"))
     with open(patch_file, "w", encoding="utf-8", newline="\n") as f:
         f.write(task["test_patch"])
-    run(["git", "apply", patch_file], cwd=path)
+    r = run(["git", "apply", patch_file], cwd=path)
+    if r.returncode:
+        r = run(["git", "apply", "--ignore-whitespace", patch_file], cwd=path)
+    if r.returncode:
+        print("WARNING: the test patch did NOT apply:", r.stderr[-300:])
+    else:
+        print("Test patch applied.")
     return path
-
 
 # ---------------- DOCKER MODE ----------------
 def docker_volume(task):
@@ -67,13 +83,12 @@ def docker_prefix(path, task):
     return ["docker", "run", "--rm",
             "-v", f"{os.path.abspath(path)}:/repo",
             "-v", f"{docker_volume(task)}:/env",
-            "-w", "/repo", DOCKER_IMAGE]
-
+            "-w", "/repo", DOCKER_IMAGES.get(task["instance_id"], DOCKER_IMAGE)]
 
 def setup_docker(path, task):
     if run(["docker", "info"], timeout=60).returncode:
         raise RuntimeError("Docker is not running. Open Docker Desktop and wait until the engine has started.")
-    pins = " ".join(shlex.quote(p) for p in EXTRA_PINS.get(task["repo"], []))
+    pins = " ".join(shlex.quote(p) for p in EXTRA_PINS.get(task["instance_id"], []))
     script = ("test -f /env/.ready || (python -m venv /env && "
               f"/env/bin/pip install -q pytest -e . {pins} && touch /env/.ready)")
     print("Preparing the Docker environment (first time is slow)...")
@@ -84,13 +99,14 @@ def setup_docker(path, task):
 
 def make_docker_runner(task):
     def runner(path, test_args):
-        cmd = docker_prefix(path, task) + ["/env/bin/python", "-m", "pytest", "-x", "-q", "--tb=short"] \
+        cmd = docker_prefix(path, task) + ["/env/bin/python", "-m", "pytest", "-q", "--tb=short"] \
               + (test_args or [])
         try:
             r = run(cmd, timeout=600)
         except subprocess.TimeoutExpired:
             return False, "Tests timed out after 600 seconds."
-        return r.returncode == 0, (r.stdout + r.stderr)[-4000:]
+        output = (r.stdout + r.stderr)[-4000:]
+        return (r.returncode == 0 and " passed" in output), output
     return runner
 
 
@@ -111,7 +127,7 @@ def setup_venv(path, task):
         r = run([py, "-m", "pip", "install", "-q", "-e", "."], cwd=path)
         if r.returncode:
             raise RuntimeError("install failed: " + r.stderr[-300:])
-    pins = EXTRA_PINS.get(task["repo"])
+    pins = EXTRA_PINS.get(task["instance_id"])
     if pins:
         run([py, "-m", "pip", "install", "-q"] + pins, cwd=path)
     return py

@@ -33,12 +33,15 @@ Rules:
 - The SEARCH text must appear exactly once in that file. Keep it short but unique.
 - Do not use markdown code fences. Do not write any explanation.
 """
+
 CODING_RULES = """
 Guidelines for the fix:
 - Fix the root cause with the smallest sensible change.
 - Reject invalid input by raising a proper exception (usually ValueError or TypeError).
   Never use assert for this: asserts can be switched off and tests expect real exceptions.
 - Follow the style and conventions already used in the surrounding code.
+- The tests are the specification: if a test failure mentions a specific argument, function
+  or exception name, your code must use exactly that name.
 """
 
 EDIT_RE = re.compile(
@@ -139,6 +142,11 @@ what is wrong, and what change would fix it."""
 
 
 # ---------- STEP 2: ask the AI for a fix ----------
+def key_errors(output):
+    """Pick out the most informative lines of a pytest failure (the ones starting with 'E ')."""
+    lines = [l.strip() for l in output.split("\n") if l.startswith("E ")]
+    return "\n".join(lines[:8])
+
 def generate_patch(issue, file_contents, plan=None, previous_patch=None, previous_error=None):
     code = ""
     for path, content in file_contents.items():
@@ -155,14 +163,17 @@ CODE:
         prompt += f"\nPLAN TO FOLLOW:\n{plan}\n"
     if previous_error:
         prompt += (f"\nYOUR PREVIOUS ATTEMPT:\n{previous_patch}\n\n"
-                   f"It FAILED with this output:\n{previous_error}\n"
-                   "Do not repeat the same idea with small wording changes. Look at the exact "
-                   "exception or assertion in the output and ask what the tests actually expect "
-                   "(for example a different exception type, a different place in the code, or "
-                   "different behaviour). Then make a genuinely different fix.\n")
+                   f"It FAILED with this output:\n{previous_error}\n")
+        key = key_errors(previous_error)
+        if key:
+            prompt += f"\nMOST IMPORTANT LINES OF THE FAILURE:\n{key}\n"
+        prompt += ("\nImportant: your new reply is applied to the ORIGINAL code above, NOT on top of "
+                   "your previous attempt, so include every part of the previous attempt that was "
+                   "correct. If the same error message appears again, your previous idea was wrong: "
+                   "do not repeat it. Use the exact names (arguments, functions, exceptions) shown "
+                   "in the failure output instead of names you invented.\n")
     prompt += CODING_RULES + FORMAT_INSTRUCTIONS
     return ask_llm(prompt)
-
 
 # ---------- STEP 3: apply the fix safely ----------
 def _inside(repo_abs, full):
