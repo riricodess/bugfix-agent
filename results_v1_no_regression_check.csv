@@ -1,0 +1,4 @@
+task,status,attempts,seconds,llm_calls,right_file_found,note
+pallets__flask-4045,UNSOLVED,3,40,4,True,"ntain dots =========================== short test summary info ============================ FAILED tests/test_blueprints.py::test_route_decorator_custom_endpoint_with_dots 1 failed, 1 passed in 1.36s "
+pallets__flask-4992,UNSOLVED,3,34,4,True,ord argument 'text' =========================== short test summary info ============================ FAILED tests/test_config.py::test_config_from_file_toml - TypeError: Config.f... 1 failed in 0.98s 
+pallets__flask-5063,SOLVED,3,220,4,True,

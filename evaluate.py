@@ -5,7 +5,7 @@ import time
 import agent
 from agent import fix_loop
 from data import load_tasks
-from run_task import prepare_repo, setup_docker, make_docker_runner, build_test_args
+from run_task import prepare_repo, setup_docker, make_checked_runner, build_test_args
 
 CHOSEN = [147, 148, 149]     # task numbers from tasks.txt (add more later)
 PAUSE_BETWEEN_TASKS = 5      # seconds, to be gentle with the free AI limits
@@ -22,7 +22,7 @@ def evaluate_task(task):
     """Returns (status, attempts, right_file_found, note, patch)."""
     path = prepare_repo(task)
     setup_docker(path, task)
-    runner = make_docker_runner(task)
+    runner = make_checked_runner(task, path)
     test_args = build_test_args(task)
 
     # gate: without a fix the tests must FAIL, otherwise this task cannot be scored fairly
