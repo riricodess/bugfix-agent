@@ -1,0 +1,7 @@
+task,status,attempts,seconds,llm_calls,right_file_found,note
+sympy__sympy-11400,SOLVED,2,660,4,True,
+sympy__sympy-16503,SOLVED,1,240,2,True,
+sympy__sympy-18199,SOLVED,2,853,8,True,
+pallets__flask-4045,SOLVED,2,219,6,True,
+pallets__flask-5063,SOLVED,2,749,11,True,
+pallets__flask-4992,SOLVED,1,408,2,True,
