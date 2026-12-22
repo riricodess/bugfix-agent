@@ -6,6 +6,7 @@ import agent
 from agent import fix_loop, QuotaExhausted
 from data import load_tasks
 from run_task import prepare_repo, setup_docker, make_checked_runner, build_test_args
+import traceback
 
 DEFAULT_TASKS = [147, 148, 149, 223, 230, 233, 244, 257, 267]
 CHOSEN = ([int(x) for x in os.environ["TASKS"].split(",")]
@@ -76,7 +77,10 @@ def main():
                       "finished tasks are skipped.")
                 break
             except Exception as e:
-                status, attempts, right_file, note, patch = "SETUP_ERROR", 0, "", clean(e), ""
+                traceback.print_exc()
+                where = traceback.extract_tb(e.__traceback__)[-1]
+                status, attempts, right_file, patch = "SETUP_ERROR", 0, "", ""
+                note = clean(f"{e} [{os.path.basename(where.filename)}:{where.lineno}]")
 
             with open(os.path.join(PATCH_DIR, tid + ".txt"), "w", encoding="utf-8") as pf:
                 pf.write(patch)

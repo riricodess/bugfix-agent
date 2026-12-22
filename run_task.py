@@ -37,7 +37,8 @@ def get_pins(task):
 
 
 def run(args, cwd=None, timeout=1800):
-    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=timeout)
 
 
 def as_list(value):
