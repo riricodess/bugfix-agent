@@ -1,0 +1,21 @@
+task_number,task,category,confidence,comment
+147,pallets__flask-4045,partial fix,high,fixed the name check but never changed the second location (add_url_rule)
+148,pallets__flask-4992,misleading issue,high,issue says mode but tests need text; AI also ignored the TypeError that named text
+149,pallets__flask-5063,wrong fix,medium,target tests test_subdomain and test_host still failed
+223,sympy__sympy-11400,wrong fix,medium,lite's sinc template is built incorrectly; report never mentions the second failing test (Relational) so issue is incomplete; helium's fix covers both
+233,sympy__sympy-13146,patch not applied,high,AI wrote commentary and a wrong file path; file search also missed (right_file False)
+244,sympy__sympy-14308,wrong fix,medium,pretty-printer layout bug; 2 target tests failed
+257,sympy__sympy-16503,wrong fix,medium,heuristic baseline change; issue ambiguous about whether x moves or +3 moves
+267,sympy__sympy-18199,wrong fix,low,test_solve_modular failed
+224,sympy__sympy-11870,wrong file,high,right_file False; tests ran and test_sinc failed
+232,sympy__sympy-13043,feedback ignored,high,issue offered two fixes (sort or return a set); AI sorted; tests expect a set (assert [x] == {x}) and the error named it
+234,sympy__sympy-13177,patch not applied,high,SEARCH text for power.py not found; right_file False so AI guessed the text of an unseen file
+250,sympy__sympy-15308,wrong fix,low,test_trace failed
+259,sympy__sympy-16988,wrong fix,high,NameError in the AI's code (used a name that does not exist)
+265,sympy__sympy-18087,patch not applied,high,SEARCH text for trigsimp.py not found; right_file False so AI guessed the text of an unseen file
+226,sympy__sympy-12171,wrong fix,low,test_Pow failed; other tests in the file passed
+235,sympy__sympy-13437,wrong fix,low,fix matches what the report asks (bell(oo) returns oo) but test still fails; reason unknown because error text is truncated; uncertain
+240,sympy__sympy-13895,wrong file,high,right_file False; 2 target tests failed
+270,sympy__sympy-18698,patch not applied,high,SEARCH text not found in polytools.py although the right file was chosen
+286,sympy__sympy-21614,wrong file,high,right_file False; test_Derivative_kind failed
+287,sympy__sympy-21627,wrong file,medium,right_file False; RecursionError suggests the AI's change may also have caused infinite recursion
