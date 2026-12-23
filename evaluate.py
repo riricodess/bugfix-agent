@@ -12,6 +12,7 @@ DEFAULT_TASKS = [147, 148, 149, 223, 230, 233, 244, 257, 267]
 CHOSEN = ([int(x) for x in os.environ["TASKS"].split(",")]
           if os.environ.get("TASKS") else DEFAULT_TASKS)
 PAUSE_BETWEEN_TASKS = 20     # seconds
+MAX_CALLS = int(os.environ.get("MAX_CALLS", "100000"))   # stop before a task that would not fit
 
 RESULTS = os.environ.get("RESULTS_FILE", "results.csv")
 PATCH_DIR = os.path.join("patches", re.sub(r"[^A-Za-z0-9_.-]", "_", agent.MODEL))
@@ -67,14 +68,17 @@ def main():
             if tid in finished:
                 print("Skipping (already done):", tid)
                 continue
-
+            if agent.stats["llm_calls"] + 6 > MAX_CALLS:
+                print(f"Stopping before {tid}: the call budget is nearly used "
+                      f"({agent.stats['llm_calls']} of {MAX_CALLS}).")
+                break
             print(f"\n===== {tid} (task {i}) =====")
             start, calls_before = time.time(), agent.stats["llm_calls"]
             try:
                 status, attempts, right_file, note, patch = evaluate_task(task)
-            except QuotaExhausted:
-                print("\nDAILY AI QUOTA USED UP. Stopping. Run the same command again later; "
-                      "finished tasks are skipped.")
+            except QuotaExhausted as e:
+                print("\nAI QUOTA ERROR. Stopping. Full message from Google:\n", e)
+                print("\nRun the same command again later; finished tasks are skipped.")
                 break
             except Exception as e:
                 traceback.print_exc()

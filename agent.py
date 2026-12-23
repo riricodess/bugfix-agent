@@ -72,7 +72,7 @@ def ask_llm(prompt, retries=6):
         except Exception as e:
             msg = str(e)
             if "PerDay" in msg or "per day" in msg.lower():
-                raise QuotaExhausted(msg[:200])
+                raise QuotaExhausted(msg[:1500])
             wait = 30 * (i + 1)
             print(f"AI error ({msg[:80]}...). Waiting {wait}s then retrying")
             time.sleep(wait)
